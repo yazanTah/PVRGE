@@ -1,8 +1,8 @@
 @echo off
-title FlowPurger - C2PA & SynthID Video Cleaner
+title PVRGE v3 - Forensic Media Cleanser
 echo ===================================================
-echo     FlowPurger - C2PA & SynthID AI Video Cleaner
-echo   Removes C2PA manifests & neutralizes SynthID
+echo     P V R G E  v3  -  Forensic Media Cleanser
+echo   C2PA strip / SynthID disruption / Forensic audit
 echo ===================================================
 echo.
 
@@ -25,13 +25,13 @@ if %errorlevel% neq 0 (
 )
 
 echo [1/3] Installing/verifying Python dependencies...
-pip install -r requirements.txt --quiet
+python -m pip install -r requirements.txt --quiet
 
 echo.
 echo [2/3] Launching Web Interface on http://localhost:8000 ...
 start "" http://localhost:8000
 
-echo [3/3] Starting FlowPurger local engine...
+echo [3/3] Starting PVRGE local engine...
 python main.py
 
 pause

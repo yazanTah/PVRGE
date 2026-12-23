@@ -1,412 +1,622 @@
-/* ==========================================================================
-   P V R G E // NEOCLASSICAL MEDIA CLEANSER CONTROLLER
-   ========================================================================== */
-
+/* P V R G E // v3 interface controller */
 document.addEventListener('DOMContentLoaded', () => {
-  let currentMode = 'quick';
-  let activeCleanResult = null;
-  let activeOriginalUrl = null;
-  let activeOutputUrl = null;
+  'use strict';
 
-  // DOM Elements
-  const tabQuick = document.getElementById('tabQuick');
-  const tabDeep = document.getElementById('tabDeep');
-  const dropzone = document.getElementById('dropzone');
-  const fileInput = document.getElementById('fileInput');
+  const $ = (id) => document.getElementById(id);
+  const MAX_BATCH = 12;
 
-  const progressBox = document.getElementById('progressBox');
-  const progressBar = document.getElementById('progressBar');
-  const progressMsg = document.getElementById('progressMsg');
-  const progressPct = document.getElementById('progressPct');
+  const MODES = {
+    quick: {
+      label: 'QUICK LOSSLESS',
+      steps: [
+        [25, 'Auditing container...'],
+        [55, 'Bitexact remux...'],
+        [80, 'Sanitizing provenance boxes...'],
+        [94, 'Verifying output...'],
+      ],
+    },
+    deep: {
+      label: 'DEEP LAUNDER',
+      steps: [
+        [20, 'Auditing container...'],
+        [45, 'Laundering pixel lattice...'],
+        [75, 'Sanitizing container...'],
+        [93, 'Verifying output...'],
+      ],
+    },
+    paranoid: {
+      label: 'PARANOID',
+      steps: [
+        [18, 'Auditing container...'],
+        [40, 'Geometry + timing jitter...'],
+        [70, 'Re-encoding CRF 18...'],
+        [92, 'Verifying output...'],
+      ],
+    },
+  };
 
-  const outputSurface = document.getElementById('outputSurface');
-  const batchSurface = document.getElementById('batchSurface');
+  const state = {
+    mode: 'quick',
+    processing: false,
+    auditBusy: false,
+    activeCleanResult: null,
+    activeOriginalUrl: null,
+  };
 
-  const verdictDot = document.getElementById('verdictDot');
-  const verdictLabel = document.getElementById('verdictLabel');
-  const verdictTime = document.getElementById('verdictTime');
-  const btnReset = document.getElementById('btnReset');
-  const btnResetBatch = document.getElementById('btnResetBatch');
+  const els = {
+    tabQuick: $('tabQuick'),
+    tabDeep: $('tabDeep'),
+    tabParanoid: $('tabParanoid'),
+    dropzone: $('dropzone'),
+    fileInput: $('fileInput'),
+    progressBox: $('progressBox'),
+    progressBar: $('progressBar'),
+    progressMsg: $('progressMsg'),
+    progressPct: $('progressPct'),
+    outputSurface: $('outputSurface'),
+    batchSurface: $('batchSurface'),
+    verdictDot: $('verdictDot'),
+    verdictLabel: $('verdictLabel'),
+    verdictTime: $('verdictTime'),
+    btnReset: $('btnReset'),
+    btnResetBatch: $('btnResetBatch'),
+    auditC2pa: $('auditC2pa'),
+    auditAi: $('auditAi'),
+    auditSynthid: $('auditSynthid'),
+    auditMuxer: $('auditMuxer'),
+    auditBoxes: $('auditBoxes'),
+    auditFinal: $('auditFinal'),
+    verifyStrip: $('verifyStrip'),
+    verifyBadge: $('verifyBadge'),
+    verifyNote: $('verifyNote'),
+    verifySha: $('verifySha'),
+    verifySigs: $('verifySigs'),
+    verifyScan: $('verifyScan'),
+    verifyBoxes: $('verifyBoxes'),
+    verifyDevice: $('verifyDevice'),
+    verifyRisk: $('verifyRisk'),
+    actionsList: $('actionsList'),
+    stageName: $('stageName'),
+    btnShowClean: $('btnShowClean'),
+    btnShowOriginal: $('btnShowOriginal'),
+    resultVideo: $('resultVideo'),
+    resultImage: $('resultImage'),
+    btnDownload: $('btnDownload'),
+    btnDownloadText: $('btnDownloadText'),
+    batchDot: $('batchDot'),
+    batchCountLabel: $('batchCountLabel'),
+    batchSubLabel: $('batchSubLabel'),
+    batchList: $('batchList'),
+    btnBatchZip: $('btnBatchZip'),
+    btnSpec: $('btnSpec'),
+    specModal: $('specModal'),
+    btnCloseSpec: $('btnCloseSpec'),
+    btnHistory: $('btnHistory'),
+    historyModal: $('historyModal'),
+    btnCloseHistory: $('btnCloseHistory'),
+    historyList: $('historyList'),
+    btnAudit: $('btnAudit'),
+    auditModal: $('auditModal'),
+    btnCloseAudit: $('btnCloseAudit'),
+    btnAuditPick: $('btnAuditPick'),
+    auditInput: $('auditInput'),
+    auditReport: $('auditReport'),
+  };
 
-  const auditC2pa = document.getElementById('auditC2pa');
-  const auditAi = document.getElementById('auditAi');
-  const auditSynthid = document.getElementById('auditSynthid');
-  const actionsList = document.getElementById('actionsList');
+  let progressTimers = [];
 
-  const stageName = document.getElementById('stageName');
-  const btnShowClean = document.getElementById('btnShowClean');
-  const btnShowOriginal = document.getElementById('btnShowOriginal');
-  const resultVideo = document.getElementById('resultVideo');
-  const resultImage = document.getElementById('resultImage');
-  const btnDownload = document.getElementById('btnDownload');
-  const btnDownloadText = document.getElementById('btnDownloadText');
+  function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[ch]));
+  }
 
-  const batchCountLabel = document.getElementById('batchCountLabel');
-  const batchList = document.getElementById('batchList');
-  const btnBatchZip = document.getElementById('btnBatchZip');
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value < 1024) return `${value} B`;
+    let size = value / 1024;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    for (const unit of units) {
+      if (size < 1024 || unit === 'TB') return `${size.toFixed(size < 10 ? 1 : 0)} ${unit}`;
+      size /= 1024;
+    }
+    return `${size.toFixed(1)} TB`;
+  }
 
-  const btnSpec = document.getElementById('btnSpec');
-  const specModal = document.getElementById('specModal');
-  const btnCloseSpec = document.getElementById('btnCloseSpec');
+  function shortHash(hash) {
+    if (!hash) return '—';
+    return `${hash.slice(0, 14)}…`;
+  }
 
-  const btnHistory = document.getElementById('btnHistory');
-  const historyModal = document.getElementById('historyModal');
-  const btnCloseHistory = document.getElementById('btnCloseHistory');
-  const historyList = document.getElementById('historyList');
+  async function apiFetch(url, options) {
+    const response = await fetch(url, options);
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (err) {
+      data = null;
+    }
+    if (!response.ok) {
+      let detail = data && data.detail;
+      if (Array.isArray(detail)) {
+        detail = detail.map((item) => item.msg || JSON.stringify(item)).join('; ');
+      }
+      throw new Error(detail || `Request failed (${response.status})`);
+    }
+    return data;
+  }
 
-  // Mode Tabs
-  tabQuick.addEventListener('click', () => {
-    currentMode = 'quick';
-    tabQuick.classList.add('active');
-    tabDeep.classList.remove('active');
+  function setMode(mode) {
+    if (!MODES[mode] || state.processing) return;
+    state.mode = mode;
+    document.querySelectorAll('.mode-pill[data-mode]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.mode === mode);
+    });
+  }
+
+  document.querySelectorAll('.mode-pill[data-mode]').forEach((button) => {
+    button.addEventListener('click', () => setMode(button.dataset.mode));
   });
 
-  tabDeep.addEventListener('click', () => {
-    currentMode = 'deep';
-    tabDeep.classList.add('active');
-    tabQuick.classList.remove('active');
-  });
-
-  // Global Keydown (Escape resets)
-  window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') resetUI();
-  });
-
-  btnReset.addEventListener('click', resetUI);
-  btnResetBatch.addEventListener('click', resetUI);
-
-  function resetUI() {
-    outputSurface.classList.add('hidden');
-    batchSurface.classList.add('hidden');
-    dropzone.classList.remove('hidden');
+  function startProgress() {
     stopProgress();
-    if (resultVideo) {
-      resultVideo.pause();
-      resultVideo.src = '';
-    }
-  }
-
-  // Dropzone Events
-  ['dragenter', 'dragover'].forEach(evt => {
-    window.addEventListener(evt, (e) => {
-      e.preventDefault();
-      dropzone.classList.add('dragover');
+    const steps = (MODES[state.mode] || MODES.quick).steps;
+    els.progressBox.classList.remove('hidden');
+    els.progressBar.style.width = '6%';
+    els.progressPct.textContent = '6%';
+    els.progressMsg.textContent = 'Forensic audit...';
+    steps.forEach(([percent, message], index) => {
+      progressTimers.push(setTimeout(() => {
+        els.progressBar.style.width = `${percent}%`;
+        els.progressPct.textContent = `${percent}%`;
+        els.progressMsg.textContent = message;
+      }, 180 + index * 280));
     });
-  });
+  }
 
-  ['dragleave'].forEach(evt => {
-    dropzone.addEventListener(evt, (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('dragover');
-    });
-  });
+  function stopProgress() {
+    progressTimers.forEach((timer) => clearTimeout(timer));
+    progressTimers = [];
+    els.progressBar.style.width = '100%';
+    els.progressPct.textContent = '100%';
+    setTimeout(() => {
+      if (!state.processing) els.progressBox.classList.add('hidden');
+    }, 350);
+  }
 
-  window.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropzone.classList.remove('dragover');
-    const files = Array.from(e.dataTransfer.files || []);
-    if (files.length > 0) processFiles(files);
-  });
-
-  fileInput.addEventListener('change', (e) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length > 0) processFiles(files);
-    fileInput.value = '';
-  });
-
-  // Process Files
-  function processFiles(files) {
-    if (files.length === 1) {
-      cleanSingle(files[0]);
-    } else if (files.length > 1) {
-      cleanBatch(files);
+  function resetUI(showDropzone = true) {
+    els.outputSurface.classList.add('hidden');
+    els.batchSurface.classList.add('hidden');
+    if (showDropzone) els.dropzone.classList.remove('hidden');
+    els.progressBox.classList.add('hidden');
+    els.progressBar.style.width = '0%';
+    els.progressPct.textContent = '0%';
+    els.resultVideo.pause();
+    els.resultVideo.removeAttribute('src');
+    els.resultVideo.load();
+    els.resultImage.removeAttribute('src');
+    els.actionsList.innerHTML = '';
+    if (state.activeOriginalUrl) {
+      URL.revokeObjectURL(state.activeOriginalUrl);
+      state.activeOriginalUrl = null;
     }
+    state.activeCleanResult = null;
   }
 
-  // Progress Bar
-  let progressInterval = null;
-  function startProgress(mode) {
-    dropzone.classList.add('hidden');
-    outputSurface.classList.add('hidden');
-    batchSurface.classList.add('hidden');
-    progressBox.classList.remove('hidden');
-
-    progressBar.style.width = '0%';
-    progressPct.textContent = '0%';
-
-    const steps = mode === 'deep' ? [
-      { p: 25, m: 'Inspecting C2PA manifest boxes...' },
-      { p: 50, m: 'Dispersing SynthID frequency lattice...' },
-      { p: 80, m: 'Re-encoding stream with CRF 21...' },
-      { p: 95, m: 'Finalizing clean container...' }
-    ] : [
-      { p: 35, m: 'Scanning C2PA and JUMBF atoms...' },
-      { p: 70, m: 'Executing bitexact stream remux...' },
-      { p: 95, m: 'Writing clean container...' }
-    ];
-
-    let i = 0;
-    progressInterval = setInterval(() => {
-      if (i < steps.length) {
-        progressBar.style.width = `${steps[i].p}%`;
-        progressPct.textContent = `${steps[i].p}%`;
-        progressMsg.textContent = steps[i].m;
-        i++;
-      }
-    }, mode === 'deep' ? 250 : 70);
+  function anyModalOpen() {
+    return [els.specModal, els.historyModal, els.auditModal]
+      .some((modal) => modal && !modal.classList.contains('hidden'));
   }
 
-  function stopProgress(success = true) {
-    if (progressInterval) clearInterval(progressInterval);
-    if (success) {
-      progressBar.style.width = '100%';
-      progressPct.textContent = '100%';
-      progressMsg.textContent = 'Done!';
-      setTimeout(() => progressBox.classList.add('hidden'), 300);
+  function closeAllModals() {
+    [els.specModal, els.historyModal, els.auditModal].forEach((modal) => {
+      if (modal) modal.classList.add('hidden');
+    });
+  }
+
+  function openModal(modal) {
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function setAuditStatus(element, flagged, flaggedText, cleanText) {
+    if (flagged) {
+      element.textContent = flaggedText;
+      element.className = 'audit-status clean';
     } else {
-      progressBox.classList.add('hidden');
+      element.textContent = cleanText;
+      element.className = 'audit-status good';
     }
   }
 
-  // Clean Single File
-  async function cleanSingle(file) {
-    startProgress(currentMode);
-
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('mode', currentMode);
-
-    try {
-      const res = await fetch('/api/clean', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: 'Failed' }));
-        throw new Error(err.detail || 'Processing failed');
-      }
-
-      const data = await res.json();
-      activeCleanResult = data;
-      activeOriginalUrl = data.input_url;
-      activeOutputUrl = data.output_url;
-
-      stopProgress(true);
-      renderSingle(data, file);
-    } catch (err) {
-      stopProgress(false);
-      alert(`Error: ${err.message}`);
-      dropzone.classList.remove('hidden');
+  function setStage(showClean) {
+    const result = state.activeCleanResult;
+    if (!result) return;
+    const src = showClean ? result.output_url : state.activeOriginalUrl;
+    els.btnShowClean.classList.toggle('active', showClean);
+    els.btnShowOriginal.classList.toggle('active', !showClean);
+    if (result.is_video) {
+      els.resultVideo.src = src;
+      els.resultVideo.load();
+    } else {
+      els.resultImage.src = src;
     }
   }
 
-  // Render Single Result with Honest Before/After Verdict
   function renderSingle(result, originalFile) {
-    outputSurface.classList.remove('hidden');
-
     const before = result.before_audit || {};
-    const after = result.after_audit || {};
     const assessment = result.assessment || {};
+    const verification = result.verification || {};
+    const contaminated = Boolean(assessment.was_contaminated);
+    const verified = Boolean(verification.verified_clean);
 
-    // 1. Before Verdict: Was it contaminated or clean?
-    if (assessment.was_contaminated) {
-      verdictDot.className = 'verdict-dot'; // red
-      verdictLabel.className = 'verdict-label';
-      verdictLabel.textContent = 'BEFORE: BAD (TRACKING DETECTED)';
+    state.activeCleanResult = result;
+    if (state.activeOriginalUrl) URL.revokeObjectURL(state.activeOriginalUrl);
+    state.activeOriginalUrl = URL.createObjectURL(originalFile);
+
+    els.verdictDot.className = 'verdict-dot' + (contaminated ? '' : ' good');
+    els.verdictLabel.className = 'verdict-label' + (contaminated ? '' : ' good');
+    els.verdictLabel.textContent = contaminated
+      ? 'BEFORE: CONTAMINATED (TRACKING DETECTED)'
+      : 'BEFORE: NO PROVENANCE DETECTED';
+    els.verdictTime.textContent = `Processed in ${Number(result.elapsed_seconds || 0).toFixed(2)}s · ${(MODES[result.mode] || {}).label || result.mode}`;
+
+    setAuditStatus(els.auditC2pa, Boolean(before.c2pa_detected), 'FLAGGED → STRIPPED', 'NONE FOUND');
+    if (before.ai_signatures_detected) {
+      els.auditAi.textContent = 'FOUND → PURGED';
+      els.auditAi.className = 'audit-status clean';
+    } else if (before.xmp_detected) {
+      els.auditAi.textContent = 'XMP → PURGED';
+      els.auditAi.className = 'audit-status clean';
     } else {
-      verdictDot.className = 'verdict-dot good'; // green
-      verdictLabel.className = 'verdict-label good';
-      verdictLabel.textContent = 'BEFORE: GOOD (NO C2PA DETECTED)';
+      els.auditAi.textContent = 'NONE FOUND';
+      els.auditAi.className = 'audit-status good';
+    }
+    if (result.mode === 'quick') {
+      els.auditSynthid.textContent = 'CONTAINER ONLY (PIXEL MARK MAY PERSIST)';
+      els.auditSynthid.className = 'audit-status clean';
+    } else {
+      els.auditSynthid.textContent = 'PIXEL LATTICE PERTURBED (PROBABILISTIC)';
+      els.auditSynthid.className = 'audit-status good';
+    }
+    setAuditStatus(els.auditMuxer, Boolean(before.muxer_traces_detected), 'TRACES → NEUTRALIZED', 'NONE FOUND');
+
+    const metadataCount = (before.metadata_boxes || []).length;
+    if (metadataCount) {
+      els.auditBoxes.textContent = `${metadataCount} → PURGED`;
+      els.auditBoxes.className = 'audit-status clean';
+    } else {
+      els.auditBoxes.textContent = 'NONE FOUND';
+      els.auditBoxes.className = 'audit-status good';
+    }
+    els.auditFinal.textContent = verified ? 'VERIFIED CLEAN' : 'RESIDUAL RISK';
+    els.auditFinal.className = 'audit-status' + (verified ? ' good' : '');
+
+    els.verifyStrip.classList.toggle('residual', !verified);
+    els.verifyBadge.textContent = verified ? 'VERIFIED CLEAN' : 'RESIDUAL RISK';
+    els.verifyBadge.className = 'verify-badge' + (verified ? '' : ' bad');
+    els.verifyNote.textContent = verified
+      ? 'post-clean forensic audit passed'
+      : 'residual container signals remain — review before upload';
+    els.verifySha.textContent = shortHash(verification.sha256);
+    els.verifySha.title = verification.sha256 || '';
+    els.verifySigs.textContent = String(verification.signatures_remaining || 0);
+    els.verifySigs.className = 'verify-v ' + ((verification.signatures_remaining || 0) === 0 ? 'good' : 'bad');
+    els.verifyScan.textContent = formatBytes(verification.bytes_scanned || 0);
+    els.verifyBoxes.textContent = `${verification.suspicious_boxes_remaining || 0} suspicious`;
+    els.verifyBoxes.className = 'verify-v ' + ((verification.suspicious_boxes_remaining || 0) === 0 ? 'good' : 'bad');
+    els.verifyDevice.textContent = result.device || 'auto';
+    els.verifyRisk.textContent = verification.risk_level || 'Unknown';
+    els.verifyRisk.className = 'verify-v ' + (verified ? 'good' : 'bad');
+
+    const actions = assessment.actions_taken || [];
+    els.actionsList.innerHTML = actions.length
+      ? actions.map((action) => `<li>${escapeHtml(action)}</li>`).join('')
+      : '<li>No actions recorded.</li>';
+
+    els.stageName.textContent = result.output_filename;
+    els.btnShowClean.classList.add('active');
+    els.btnShowOriginal.classList.remove('active');
+    els.resultVideo.classList.toggle('hidden', !result.is_video);
+    els.resultImage.classList.toggle('hidden', Boolean(result.is_video));
+    if (result.is_video) {
+      els.resultVideo.src = result.output_url;
+      els.resultVideo.load();
+    } else {
+      els.resultImage.src = result.output_url;
     }
 
-    verdictTime.textContent = `Processed in ${result.elapsed_seconds}s`;
+    els.btnDownload.href = result.output_url;
+    els.btnDownload.download = result.output_filename;
+    els.btnDownloadText.textContent = `DOWNLOAD ${String(result.output_filename).toUpperCase()}`;
 
-    // 2. Audit Table
-    if (before.c2pa_detected) {
-      auditC2pa.textContent = 'FLAGGED → STRIPPED (0 bytes)';
-      auditC2pa.className = 'audit-status';
-    } else {
-      auditC2pa.textContent = 'NONE FOUND → SCRUBBED';
-      auditC2pa.className = 'audit-status clean';
-    }
-
-    if (before.ai_signatures_detected || before.xmp_detected) {
-      auditAi.textContent = 'FOUND → PURGED';
-      auditAi.className = 'audit-status';
-    } else {
-      auditAi.textContent = 'NONE FOUND';
-      auditAi.className = 'audit-status clean';
-    }
-
-    if (result.mode === 'deep') {
-      auditSynthid.textContent = 'DISRUPTED (LATTER SCRAMBLED)';
-      auditSynthid.className = 'audit-status good';
-    } else {
-      auditSynthid.textContent = 'CONTAINER SCRUBBED';
-      auditSynthid.className = 'audit-status clean';
-    }
-
-    // 3. Actions Taken
-    const actions = assessment.actions_taken || ['Container metadata stripped and bitexact remuxed'];
-    actionsList.innerHTML = actions.map(act => `<li>${act}</li>`).join('');
-
-    // 4. Media Stage & Clean Naming (VID_xxxx / IMG_xxxx)
-    stageName.textContent = result.output_filename;
-
-    const isVideo = result.is_video;
-    if (isVideo) {
-      resultImage.classList.add('hidden');
-      resultVideo.classList.remove('hidden');
-      resultVideo.src = result.output_url;
-      resultVideo.load();
-    } else {
-      resultVideo.classList.add('hidden');
-      resultImage.classList.remove('hidden');
-      resultImage.src = result.output_url;
-    }
-
-    // View Toggles
-    btnShowClean.classList.add('active');
-    btnShowOriginal.classList.remove('active');
-
-    btnShowClean.onclick = () => {
-      btnShowClean.classList.add('active');
-      btnShowOriginal.classList.remove('active');
-      if (isVideo) {
-        resultVideo.src = activeOutputUrl;
-        resultVideo.play().catch(() => {});
-      } else {
-        resultImage.src = activeOutputUrl;
-      }
-    };
-
-    btnShowOriginal.onclick = () => {
-      btnShowOriginal.classList.add('active');
-      btnShowClean.classList.remove('active');
-      if (isVideo) {
-        resultVideo.src = activeOriginalUrl;
-        resultVideo.play().catch(() => {});
-      } else {
-        resultImage.src = activeOriginalUrl;
-      }
-    };
-
-    // Download Button
-    btnDownload.href = result.output_url;
-    btnDownload.download = result.output_filename;
-    btnDownloadText.textContent = `DOWNLOAD ${result.output_filename.toUpperCase()}`;
+    els.dropzone.classList.add('hidden');
+    els.batchSurface.classList.add('hidden');
+    els.outputSurface.classList.remove('hidden');
   }
 
-  // Clean Batch
-  async function cleanBatch(files) {
-    startProgress(currentMode);
+  function renderBatch(data) {
+    const items = data.items || [];
+    const errors = data.errors || [];
+    const total = items.length + errors.length;
+    const allVerified = items.length > 0 && items.every((item) => item.verification && item.verification.verified_clean);
 
-    const formData = new FormData();
-    for (const f of files) formData.append('files', f);
-    formData.append('mode', currentMode);
+    els.batchDot.className = 'verdict-dot' + (allVerified ? ' good' : '');
+    els.batchCountLabel.textContent = `${items.length} OF ${total} FILES CLEANED`;
+    els.batchSubLabel.textContent = allVerified
+      ? 'Every output passed post-clean verification'
+      : 'Some outputs need review';
 
-    try {
-      const res = await fetch('/api/clean-batch', {
-        method: 'POST',
-        body: formData
-      });
+    const cards = items.map((item) => {
+      const verified = Boolean(item.verification && item.verification.verified_clean);
+      const risk = (item.verification && item.verification.risk_level) || 'Unknown';
+      return `<div class="batch-card">
+        <div class="batch-card-main">
+          <div class="batch-filename">${escapeHtml(item.output_filename)}</div>
+          <div class="batch-meta">${escapeHtml(item.device || 'auto')} · ${escapeHtml(item.mode || state.mode)} · ${Number(item.elapsed_seconds || 0).toFixed(2)}s · ${escapeHtml(risk)}</div>
+        </div>
+        <span class="batch-badge ${verified ? 'good' : 'bad'}">${verified ? 'VERIFIED' : 'RESIDUAL'}</span>
+        <a class="batch-dl" href="${escapeHtml(item.output_url)}" download="${escapeHtml(item.output_filename)}">↓</a>
+      </div>`;
+    });
 
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: 'Batch error' }));
-        throw new Error(err.detail || 'Batch processing failed');
-      }
-
-      const data = await res.json();
-      stopProgress(true);
-      renderBatch(data.items || []);
-    } catch (err) {
-      stopProgress(false);
-      alert(`Batch failed: ${err.message}`);
-      dropzone.classList.remove('hidden');
-    }
-  }
-
-  function renderBatch(items) {
-    batchSurface.classList.remove('hidden');
-    batchCountLabel.textContent = `${items.length} FILES CLEANED`;
-
-    batchList.innerHTML = items.map(item => `
-      <div class="batch-card">
-        <span class="batch-filename">${item.output_filename}</span>
-        <a href="${item.output_url}" download="${item.output_filename}" class="batch-dl">
-          ↓ Download (${item.elapsed_seconds}s)
-        </a>
+    const errorCards = errors.map((error) => `<div class="batch-card batch-error">
+      <div class="batch-card-main">
+        <div class="batch-filename">${escapeHtml(error.filename || 'file')}</div>
+        <div class="batch-meta">${escapeHtml(error.error || 'failed')}</div>
       </div>
-    `).join('');
+      <span class="batch-badge bad">FAILED</span>
+    </div>`);
 
-    btnBatchZip.onclick = async () => {
-      const filenames = items.map(i => i.output_filename);
-      try {
-        btnBatchZip.disabled = true;
-        btnBatchZip.innerHTML = `<span class="btn-arrow">↓</span> BUNDLING ZIP...`;
-        const res = await fetch('/api/export-zip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filenames })
-        });
-        const data = await res.json();
-        if (data.success && data.zip_url) {
-          const link = document.createElement('a');
-          link.href = data.zip_url;
-          link.download = data.zip_url.split('/').pop();
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        }
-      } catch (e) {
-        alert('ZIP failed: ' + e.message);
-      } finally {
-        btnBatchZip.disabled = false;
-        btnBatchZip.innerHTML = `<span class="btn-arrow">↓</span> DOWNLOAD ALL AS ZIP`;
-      }
-    };
+    els.batchList.innerHTML = cards.concat(errorCards).join('');
+    els.dropzone.classList.add('hidden');
+    els.outputSurface.classList.add('hidden');
+    els.batchSurface.classList.remove('hidden');
   }
 
-  // Modals
-  btnSpec.addEventListener('click', () => specModal.classList.remove('hidden'));
-  btnCloseSpec.addEventListener('click', () => specModal.classList.add('hidden'));
+  async function cleanSingle(file) {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mode', state.mode);
+    form.append('device', 'auto');
+    const data = await apiFetch('/api/clean', { method: 'POST', body: form });
+    if (!data || !data.success) throw new Error('Clean failed.');
+    renderSingle(data, file);
+  }
 
-  btnHistory.addEventListener('click', () => {
-    historyModal.classList.remove('hidden');
+  async function cleanBatch(files) {
+    const form = new FormData();
+    files.forEach((file) => form.append('files', file));
+    form.append('mode', state.mode);
+    form.append('device', 'auto');
+    const data = await apiFetch('/api/clean-batch', { method: 'POST', body: form });
+    if (!data || (!(data.items || []).length && !(data.errors || []).length)) {
+      throw new Error('Batch failed.');
+    }
+    renderBatch(data);
+  }
+
+  async function processFiles(files) {
+    if (state.processing) return;
+    let selected = Array.from(files || []);
+    if (!selected.length) return;
+    if (selected.length > MAX_BATCH) {
+      alert(`Maximum ${MAX_BATCH} files per batch.`);
+      selected = selected.slice(0, MAX_BATCH);
+    }
+    state.processing = true;
+    resetUI(false);
+    els.dropzone.classList.add('hidden');
+    startProgress();
+    try {
+      if (selected.length === 1) {
+        await cleanSingle(selected[0]);
+      } else {
+        await cleanBatch(selected);
+      }
+    } catch (error) {
+      alert(error.message || 'Unexpected error');
+      resetUI();
+    } finally {
+      state.processing = false;
+      stopProgress();
+    }
+  }
+
+  els.fileInput.addEventListener('change', () => {
+    const files = Array.from(els.fileInput.files || []);
+    els.fileInput.value = '';
+    if (files.length) processFiles(files);
+  });
+
+  ['dragenter', 'dragover'].forEach((eventName) => {
+    document.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      if (!state.processing && !anyModalOpen()) els.dropzone.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((eventName) => {
+    document.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      els.dropzone.classList.remove('dragover');
+    });
+  });
+  document.addEventListener('drop', (event) => {
+    if (state.processing || anyModalOpen()) return;
+    const files = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
+    if (files.length) processFiles(files);
+  });
+
+  els.btnReset.addEventListener('click', () => resetUI());
+  els.btnResetBatch.addEventListener('click', () => resetUI());
+  els.btnShowClean.addEventListener('click', () => setStage(true));
+  els.btnShowOriginal.addEventListener('click', () => setStage(false));
+
+  els.btnSpec.addEventListener('click', () => {
+    closeAllModals();
+    openModal(els.specModal);
+  });
+  els.btnCloseSpec.addEventListener('click', () => els.specModal.classList.add('hidden'));
+
+  els.btnHistory.addEventListener('click', () => {
+    closeAllModals();
+    openModal(els.historyModal);
     loadHistory();
   });
-  btnCloseHistory.addEventListener('click', () => historyModal.classList.add('hidden'));
+  els.btnCloseHistory.addEventListener('click', () => els.historyModal.classList.add('hidden'));
 
-  [specModal, historyModal].forEach(m => {
-    m.addEventListener('click', (e) => {
-      if (e.target === m) m.classList.add('hidden');
+  els.btnAudit.addEventListener('click', () => {
+    closeAllModals();
+    openModal(els.auditModal);
+    els.auditReport.innerHTML = '<p class="dim-text">Read-only inspection. Choose a file to scan for C2PA, JUMBF, XMP, AI generator tags, and muxer fingerprints.</p>';
+  });
+  els.btnCloseAudit.addEventListener('click', () => els.auditModal.classList.add('hidden'));
+  els.btnAuditPick.addEventListener('click', () => els.auditInput.click());
+  els.auditInput.addEventListener('change', () => {
+    const file = els.auditInput.files && els.auditInput.files[0];
+    els.auditInput.value = '';
+    if (file) runAudit(file);
+  });
+
+  [els.specModal, els.historyModal, els.auditModal].forEach((modal) => {
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal) modal.classList.add('hidden');
     });
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (anyModalOpen()) {
+      closeAllModals();
+    } else if (!state.processing) {
+      resetUI();
+    }
   });
 
   async function loadHistory() {
-    historyList.innerHTML = `<p class="dim-text">Loading history...</p>`;
+    els.historyList.innerHTML = '<p class="dim-text">Loading...</p>';
     try {
-      const res = await fetch('/api/history');
-      const data = await res.json();
-      const list = data.history || [];
-      if (list.length === 0) {
-        historyList.innerHTML = `<p class="dim-text">No recent cleaned files.</p>`;
+      const data = await apiFetch('/api/history');
+      const items = (data && data.items) || [];
+      if (!items.length) {
+        els.historyList.innerHTML = '<p class="dim-text">No cleaned files yet.</p>';
         return;
       }
-      historyList.innerHTML = list.map(item => `
-        <div class="history-card">
-          <div>
-            <div class="history-card-name">${item.filename}</div>
-            <span class="dim-text">${item.size}</span>
+      els.historyList.innerHTML = items.map((item) => {
+        const verified = Boolean(item.verified_clean);
+        return `<div class="history-card">
+          <div class="history-card-main">
+            <div class="history-card-name">${escapeHtml(item.filename)}</div>
+            <div class="history-card-meta">${escapeHtml(item.size || '')} · ${escapeHtml(item.device || 'auto')} · ${escapeHtml(item.mode || '')}</div>
           </div>
-          <a href="${item.url}" download="${item.filename}" class="batch-dl">
-            ↓ Download
-          </a>
-        </div>
-      `).join('');
-    } catch {
-      historyList.innerHTML = `<p class="dim-text">Failed to load history.</p>`;
+          <span class="batch-badge ${verified ? 'good' : 'bad'}">${verified ? 'VERIFIED' : 'RESIDUAL'}</span>
+          <a class="history-dl" href="${escapeHtml(item.url)}" download="${escapeHtml(item.filename)}">↓</a>
+        </div>`;
+      }).join('');
+    } catch (error) {
+      els.historyList.innerHTML = `<p class="dim-text">${escapeHtml(error.message)}</p>`;
     }
   }
+
+  async function runAudit(file) {
+    if (state.auditBusy) return;
+    state.auditBusy = true;
+    els.auditReport.innerHTML = `<p class="dim-text">Scanning ${escapeHtml(file.name)}...</p>`;
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const audit = await apiFetch('/api/verify', { method: 'POST', body: form });
+      renderAudit(audit);
+    } catch (error) {
+      els.auditReport.innerHTML = `<p class="dim-text">${escapeHtml(error.message)}</p>`;
+    } finally {
+      state.auditBusy = false;
+    }
+  }
+
+  function renderAudit(audit) {
+    const signatures = audit.signatures || [];
+    const suspicious = audit.suspicious_boxes || [];
+    const tags = Object.entries(audit.raw_tags || {});
+    const contaminated = Boolean(audit.contaminated);
+    const scan = audit.scan || {};
+
+    let html = `<div class="audit-report-head">
+      <span class="risk-pill ${contaminated ? 'bad' : 'good'}">${escapeHtml(audit.risk_level || 'Unknown')}</span>
+      <span class="dim-text">${escapeHtml(audit.format || 'unknown')} · ${formatBytes(audit.size_bytes || 0)}</span>
+    </div>
+    <div class="verify-grid">
+      <div class="verify-cell"><span class="verify-k">SHA-256</span><span class="verify-v" title="${escapeHtml(audit.sha256 || '')}">${escapeHtml(shortHash(audit.sha256))}</span></div>
+      <div class="verify-cell"><span class="verify-k">SCANNED</span><span class="verify-v">${formatBytes(scan.bytes || 0)}</span></div>
+      <div class="verify-cell"><span class="verify-k">SIGNATURES</span><span class="verify-v ${signatures.length ? 'bad' : 'good'}">${signatures.length}</span></div>
+      <div class="verify-cell"><span class="verify-k">SUSPICIOUS BOXES</span><span class="verify-v ${suspicious.length ? 'bad' : 'good'}">${suspicious.length}</span></div>
+    </div>
+    <p class="dim-text">Scope: ${escapeHtml(scan.scope || 'unknown')}</p>`;
+
+    if (signatures.length) {
+      html += `<table class="sig-table"><thead><tr><th>Signature</th><th>Category</th><th>Count</th><th>Offset</th></tr></thead><tbody>`;
+      html += signatures.map((sig) => `<tr>
+        <td>${escapeHtml(sig.label || sig.key)}</td>
+        <td>${escapeHtml(sig.category || '')}</td>
+        <td>${sig.count || 1}</td>
+        <td>${sig.offset >= 0 ? sig.offset : 'tag'}</td>
+      </tr>`).join('');
+      html += '</tbody></table>';
+    } else {
+      html += '<p class="dim-text">No provenance signatures found.</p>';
+    }
+
+    if (suspicious.length) {
+      html += `<table class="sig-table"><thead><tr><th>Box</th><th>Path</th><th>Offset</th><th>Size</th></tr></thead><tbody>`;
+      html += suspicious.map((box) => `<tr>
+        <td>${escapeHtml(box.type)}${box.uuid_kind ? ` (${escapeHtml(box.uuid_kind)})` : ''}</td>
+        <td>${escapeHtml(box.path || '')}</td>
+        <td>${box.offset}</td>
+        <td>${box.size}</td>
+      </tr>`).join('');
+      html += '</tbody></table>';
+    }
+
+    if (tags.length) {
+      html += `<table class="sig-table"><thead><tr><th>Tag</th><th>Value</th></tr></thead><tbody>`;
+      html += tags.slice(0, 40).map(([key, value]) => `<tr>
+        <td>${escapeHtml(key)}</td>
+        <td>${escapeHtml(value)}</td>
+      </tr>`).join('');
+      html += '</tbody></table>';
+    }
+
+    els.auditReport.innerHTML = html;
+  }
+
+  els.btnBatchZip.addEventListener('click', async () => {
+    const links = Array.from(els.batchList.querySelectorAll('.batch-dl'));
+    const filenames = links.map((link) => link.getAttribute('download')).filter(Boolean);
+    if (!filenames.length) return;
+    const original = els.btnBatchZip.innerHTML;
+    els.btnBatchZip.disabled = true;
+    els.btnBatchZip.innerHTML = '<span class="btn-arrow">…</span><span>BUILDING ZIP...</span>';
+    try {
+      const data = await apiFetch('/api/export-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filenames }),
+      });
+      const link = document.createElement('a');
+      link.href = data.zip_url;
+      link.download = data.zip_filename || 'cleaned.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      alert(error.message || 'ZIP export failed.');
+    } finally {
+      els.btnBatchZip.disabled = false;
+      els.btnBatchZip.innerHTML = original;
+    }
+  });
 });

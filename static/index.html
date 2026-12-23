@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#070709">
   <meta name="mobile-web-app-capable" content="yes">
-  <title>P V R G E // Neoclassical Media Cleanser</title>
-  <meta name="description" content="Minimalist neoclassical cleanser for Google Flow, Veo, and AI media. Strips C2PA and neutralizes SynthID.">
+  <title>P V R G E // Forensic Media Cleanser</title>
+  <meta name="description" content="Forensic cleanser for AI video and images. Strips C2PA, JUMBF, XMP and muxer tags, normalizes camera identity, and verifies the output byte-for-byte.">
 
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Cormorant+Garamond:ital,wght@0,500;0,700;1,400;1,600&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-  
+
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,9 +24,10 @@
   <header class="top-nav">
     <div class="status-indicator">
       <span class="status-pip"></span>
-      <span class="status-label">ENGINE // BITEXACT ACTIVE</span>
+      <span class="status-label">ENGINE // FORENSIC v3.0</span>
     </div>
     <div class="nav-links">
+      <button class="nav-btn" id="btnAudit">AUDIT</button>
       <button class="nav-btn" id="btnSpec">EXPLAINER</button>
       <button class="nav-btn" id="btnHistory">HISTORY</button>
     </div>
@@ -44,7 +45,7 @@
         </svg>
       </div>
       <h1 class="logo-title">P V R G E</h1>
-      <p class="latin-sub">C2PA MANIFEST STRIP · SYNTHID NEUTRALIZATION · ZERO LOSS</p>
+      <p class="latin-sub">C2PA STRIP · SYNTHID DISRUPTION · FORENSIC VERIFY</p>
     </header>
 
     <!-- The Minimal Machine Zone -->
@@ -55,30 +56,38 @@
           <span class="roman-num">I.</span>
           <div class="mode-text">
             <span class="mode-head">QUICK LOSSLESS</span>
-            <span class="mode-desc">0.04s · Bitexact Copy · 0% Quality Loss</span>
+            <span class="mode-desc">Bitexact Remux · Container Scrub · 0% Re-encode</span>
           </div>
         </button>
 
         <button class="mode-pill" id="tabDeep" data-mode="deep">
           <span class="roman-num">II.</span>
           <div class="mode-text">
-            <span class="mode-head">DEEP ANTI-SYNTHID</span>
-            <span class="mode-desc">Pixel Dither · Breaks DeepMind Watermark</span>
+            <span class="mode-head">DEEP LAUNDER</span>
+            <span class="mode-desc">4% Scale · Temporal Noise · CRF 20</span>
+          </div>
+        </button>
+
+        <button class="mode-pill" id="tabParanoid" data-mode="paranoid">
+          <span class="roman-num">III.</span>
+          <div class="mode-text">
+            <span class="mode-head">PARANOID</span>
+            <span class="mode-desc">Geometry Jitter · Timing Shift · CRF 18</span>
           </div>
         </button>
       </div>
 
       <!-- Minimalist Drag & Drop Dropzone -->
       <div id="dropzone" class="dropzone">
-        <input type="file" id="fileInput" multiple accept="video/mp4,video/quicktime,video/webm,video/x-matroska,image/png,image/jpeg,image/webp" />
+        <input type="file" id="fileInput" multiple accept="video/mp4,video/quicktime,video/x-m4v,video/webm,video/x-matroska,video/x-msvideo,image/png,image/jpeg,image/webp,image/gif" />
         <div class="drop-content">
           <div class="drop-icon">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
               <path d="M12 4v12m0 0l-4-4m4 4l4-4M4 18h16" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
-          <p class="drop-title">Drop Google Flow video or image</p>
-          <span class="drop-hint">or click to browse · single or batch</span>
+          <p class="drop-title">Drop AI video or image</p>
+          <span class="drop-hint">or click to browse · up to 12 files · verified after clean</span>
         </div>
       </div>
 
@@ -111,28 +120,70 @@
           <div class="audit-table">
             <div class="audit-row">
               <span class="audit-prop">C2PA Manifest:</span>
-              <span class="audit-status" id="auditC2pa">FLAGGED → STRIPPED (0 bytes)</span>
+              <span class="audit-status" id="auditC2pa">FLAGGED → STRIPPED</span>
             </div>
             <div class="audit-row">
-              <span class="audit-prop">Google / Veo Tags:</span>
+              <span class="audit-prop">AI / Generator Tags:</span>
               <span class="audit-status" id="auditAi">FOUND → PURGED</span>
             </div>
             <div class="audit-row">
               <span class="audit-prop">SynthID Watermark:</span>
-              <span class="audit-status" id="auditSynthid">DISRUPTED</span>
+              <span class="audit-status" id="auditSynthid">PERTURBED (PROBABILISTIC)</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-prop">Muxer Traces:</span>
+              <span class="audit-status" id="auditMuxer">NONE FOUND</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-prop">Metadata Boxes:</span>
+              <span class="audit-status" id="auditBoxes">NONE FOUND</span>
             </div>
             <div class="audit-row highlight">
               <span class="audit-prop">Final Upload Status:</span>
-              <span class="audit-status good">100% CLEAN & SAFE</span>
+              <span class="audit-status good" id="auditFinal">VERIFIED CLEAN</span>
             </div>
           </div>
 
-          <!-- 3. Exact Actions Taken -->
+          <!-- 3. Post-clean forensic verification -->
+          <div class="verify-strip" id="verifyStrip">
+            <div class="verify-head">
+              <span class="verify-badge" id="verifyBadge">VERIFIED CLEAN</span>
+              <span class="verify-note" id="verifyNote">post-clean forensic audit</span>
+            </div>
+            <div class="verify-grid">
+              <div class="verify-cell">
+                <span class="verify-k">SHA-256</span>
+                <span class="verify-v" id="verifySha">—</span>
+              </div>
+              <div class="verify-cell">
+                <span class="verify-k">SIGNATURES</span>
+                <span class="verify-v" id="verifySigs">0</span>
+              </div>
+              <div class="verify-cell">
+                <span class="verify-k">SCANNED</span>
+                <span class="verify-v" id="verifyScan">0 B</span>
+              </div>
+              <div class="verify-cell">
+                <span class="verify-k">BOXES LEFT</span>
+                <span class="verify-v" id="verifyBoxes">0 suspicious</span>
+              </div>
+              <div class="verify-cell">
+                <span class="verify-k">CAMERA</span>
+                <span class="verify-v" id="verifyDevice">auto</span>
+              </div>
+              <div class="verify-cell">
+                <span class="verify-k">RISK</span>
+                <span class="verify-v" id="verifyRisk">Clean</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Exact Actions Taken -->
           <div class="actions-summary">
             <span class="actions-head">WHAT WAS DONE:</span>
             <ul class="actions-list" id="actionsList">
-              <li>Stripped C2PA & JUMBF container manifests</li>
-              <li>Purged Google Veo & XMP provenance tags</li>
+              <li>Stripped C2PA &amp; JUMBF container manifests</li>
+              <li>Purged generator and XMP provenance tags</li>
             </ul>
           </div>
         </div>
@@ -162,10 +213,10 @@
       <!-- Batch Output Surface -->
       <div id="batchSurface" class="output-surface hidden">
         <div class="verdict-banner">
-          <span class="verdict-dot good"></span>
+          <span class="verdict-dot good" id="batchDot"></span>
           <div class="verdict-headline">
             <span class="verdict-label" id="batchCountLabel">4 OF 4 FILES CLEANED</span>
-            <span class="verdict-time">Zero metadata remaining</span>
+            <span class="verdict-time" id="batchSubLabel">Post-clean verification per file</span>
           </div>
           <button class="btn-reset" id="btnResetBatch">esc</button>
         </div>
@@ -180,10 +231,30 @@
 
       <!-- Sub Hint -->
       <div class="sub-hint">
-        <span>drag & drop anywhere · simple VID_xxxx / IMG_xxxx output · 100% private</span>
+        <span>drag &amp; drop anywhere · camera-roll naming · byte-level verification · 100% private</span>
       </div>
     </section>
   </main>
+
+  <!-- Forensic Audit Modal -->
+  <div id="auditModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>// FORENSIC AUDIT</h3>
+        <button class="modal-close" id="btnCloseAudit">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="auditReport">
+          <p class="dim-text">Read-only inspection. Choose a file to scan for C2PA, JUMBF, XMP, AI generator tags, and muxer fingerprints.</p>
+        </div>
+        <button class="btn-action audit-only" id="btnAuditPick">
+          <span class="btn-arrow">⌕</span>
+          <span>SELECT FILE TO AUDIT</span>
+        </button>
+        <input type="file" id="auditInput" class="hidden" accept="video/mp4,video/quicktime,video/x-m4v,video/webm,video/x-matroska,video/x-msvideo,image/png,image/jpeg,image/webp,image/gif" />
+      </div>
+    </div>
+  </div>
 
   <!-- Explainer Modal -->
   <div id="specModal" class="modal-backdrop hidden">
@@ -194,31 +265,52 @@
       </div>
       <div class="modal-body">
         <div class="modal-section">
-          <h4>I. C2PA & JUMBF MANIFESTS</h4>
+          <h4>I. WHAT PLATFORMS ACTUALLY READ</h4>
           <p>
-            Google Flow and Veo inject cryptographically signed <code>c2pa</code> manifest boxes into MP4 containers.
-            Social platforms (TikTok, Instagram, YouTube) scan for these exact atoms and force "AI-generated" labels on your content.
+            Platforms inspect the container before they inspect the pixels: C2PA/JUMBF manifests, XMP packets,
+            muxer tags, handler names, vendor IDs, timestamps, and filenames. A single surviving
+            <code>c2pa</code> atom or <code>Lavf</code> tag is enough to trigger an AI label.
           </p>
           <p class="gold-note">
-            → Quick Mode performs a bitexact stream remux, stripping 100% of C2PA and JUMBF boxes in 0.04s with zero quality loss.
+            → Quick mode stream-copies the media, rebuilds the container, physically replaces provenance boxes
+            with same-size <code>free</code> boxes, and rewrites chunk offsets so playback stays intact.
           </p>
         </div>
 
         <div class="modal-section">
-          <h4>II. DEEPMIND SYNTHID WATERMARK</h4>
+          <h4>II. SYNTHID &amp; PIXEL WATERMARKS</h4>
           <p>
-            SynthID embeds an imperceptible pattern directly into pixel color frequencies.
+            SynthID and similar statistical marks live in pixel-frequency relationships, not in metadata.
+            No container scrub can prove they are gone.
           </p>
           <p class="gold-note">
-            → Deep Mode perturbs the pixel frequency lattice with micro-dither and contrast shift, breaking the detection threshold while remaining visually pristine.
+            → Deep mode applies a 4% scale round-trip, temporal noise, micro-contrast and blur. Paranoid mode adds
+            geometry jitter, a 1.5% timing shift, CRF 18, and audio tempo matching. Both are probabilistic, not guaranteed.
           </p>
         </div>
 
         <div class="modal-section">
-          <h4>III. CLEAN NAMING</h4>
+          <h4>III. FORENSIC VERIFICATION</h4>
           <p>
-            Output files are named simply <code>VID_xxxx.mp4</code> or <code>IMG_xxxx.png</code>.
-            Zero tracking tags, zero AI labels, zero slop.
+            Every cleaned file is re-parsed and re-scanned. The verdict strip reports the post-clean risk level,
+            remaining signatures, suspicious boxes, bytes scanned, and a full SHA-256 of the output.
+          </p>
+          <p class="gold-note">
+            → Container signals are verified byte-for-byte. Pixel-watermark disruption is reported honestly as probabilistic.
+          </p>
+        </div>
+
+        <div class="modal-section">
+          <h4>IV. CAMERA IDENTITY &amp; HONEST LIMITS</h4>
+          <p>
+            Outputs are renamed and timestamped like a real camera roll: <code>IMG_####.MOV</code>,
+            <code>VID_YYYYMMDD_HHMMSS.mp4</code>, or <code>PXL_YYYYMMDD_HHMMSS.mp4</code>. Creation metadata is
+            normalized to a plausible capture time.
+          </p>
+          <p>
+            No tool can guarantee that a platform classifier will never label a file. Platforms change their
+            detectors, and disclosure laws (including the EU AI Act) may require you to label synthetic media.
+            Use this responsibly and follow the rules of the platforms you upload to.
           </p>
         </div>
       </div>

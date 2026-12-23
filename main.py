@@ -1,195 +1,466 @@
+"""
+P V R G E  //  FastAPI control plane
+=====================================
+Upload -> forensic audit -> clean -> verified output.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
 import os
-import sys
 import shutil
+import time
 import zipfile
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import List, Optional
+from uuid import uuid4
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.staticfiles import StaticFiles
+import aiofiles
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from pydantic import BaseModel
-from cleaner import inspect_file, clean_file
+from cleaner import (
+    ALLOWED_FORMATS,
+    CleanerError,
+    VERSION,
+    clean_file,
+    get_ffmpeg_bin,
+    human_size,
+    inspect_file,
+    sniff_format,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
-UPLOADS_DIR = BASE_DIR / "uploads"
-OUTPUTS_DIR = BASE_DIR / "outputs"
 STATIC_DIR = BASE_DIR / "static"
 
-UPLOADS_DIR.mkdir(exist_ok=True)
-OUTPUTS_DIR.mkdir(exist_ok=True)
-STATIC_DIR.mkdir(exist_ok=True)
 
-class ExportZipRequest(BaseModel):
-    filenames: List[str]
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_UPLOAD_MB = _env_int("MAX_UPLOAD_MB", 150)
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_CONCURRENCY = _env_int("MAX_CONCURRENCY", 2)
+MAX_BATCH_FILES = _env_int("MAX_BATCH_FILES", 12)
+MAX_ZIP_FILES = _env_int("MAX_ZIP_FILES", 50)
+
+UPLOAD_DIR = (BASE_DIR / os.getenv("PVRGE_UPLOAD_DIR", "uploads")).resolve()
+OUTPUT_DIR = (BASE_DIR / os.getenv("PVRGE_OUTPUT_DIR", "outputs")).resolve()
+META_DIR = OUTPUT_DIR / ".meta"
+
+MODES = {"quick", "deep", "paranoid"}
+DEVICES = {"auto", "iphone", "android", "pixel", "neutral"}
+ALLOWED_EXTENSIONS = {
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+}
+
+_semaphore = asyncio.Semaphore(MAX_CONCURRENCY)
+
+
+# ---------------------------------------------------------------------------
+# Housekeeping
+# ---------------------------------------------------------------------------
+
+def _sweep_sync() -> None:
+    now = time.time()
+
+    if UPLOAD_DIR.exists():
+        for entry in UPLOAD_DIR.iterdir():
+            try:
+                if entry.is_file() and now - entry.stat().st_mtime > 1800:
+                    entry.unlink()
+            except OSError:
+                pass
+
+    if OUTPUT_DIR.exists():
+        for entry in OUTPUT_DIR.iterdir():
+            if not entry.is_file():
+                continue
+            try:
+                age = now - entry.stat().st_mtime
+                is_zip = entry.name.startswith("stealth_media_") and entry.suffix.lower() == ".zip"
+                if is_zip and age > 1800:
+                    entry.unlink()
+                elif not is_zip and age > 7200:
+                    entry.unlink()
+            except OSError:
+                pass
+
+    if META_DIR.exists():
+        for entry in META_DIR.glob("*.json"):
+            try:
+                output_name = entry.name[:-5]
+                output_path = OUTPUT_DIR / output_name
+                if not output_path.exists() or now - entry.stat().st_mtime > 7200:
+                    entry.unlink()
+            except OSError:
+                pass
+
+
+async def _janitor_loop() -> None:
+    while True:
+        await asyncio.sleep(600)
+        try:
+            await run_in_threadpool(_sweep_sync)
+        except Exception:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    for directory in (UPLOAD_DIR, OUTPUT_DIR, META_DIR):
+        directory.mkdir(parents=True, exist_ok=True)
+    janitor = asyncio.create_task(_janitor_loop())
+    try:
+        yield
+    finally:
+        janitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await janitor
+
 
 app = FastAPI(
-    title="C2PA & SynthID Video Purger",
-    description="Remove C2PA manifests, Google provenance tags, and neutralize SynthID watermarks from AI videos",
-    version="2.0.0"
+    title="P V R G E",
+    version=VERSION,
+    description="Forensic provenance cleanser — C2PA/JUMBF/XMP stripping and pixel-lattice laundering.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
-app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; "
+        "base-uri 'none'; form-action 'self'",
+    )
+    if request.url.path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.exception_handler(CleanerError)
+async def cleaner_error_handler(request, exc: CleanerError):
+    return JSONResponse({"detail": str(exc)}, status_code=500)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+class ExportZipRequest(BaseModel):
+    filenames: list[str] = Field(default_factory=list)
+
+
+def _safe_basename(name: str) -> str:
+    cleaned = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    if cleaned in ("", ".", "..") or "/" in cleaned or "\\" in cleaned:
+        return ""
+    return cleaned
+
+
+def _validate_mode_device(mode: str, device: str) -> tuple[str, str]:
+    mode = (mode or "quick").strip().lower()
+    device = (device or "auto").strip().lower()
+    if mode not in MODES:
+        raise HTTPException(422, f"Invalid mode '{mode}'. Expected one of: {', '.join(sorted(MODES))}.")
+    if device not in DEVICES:
+        raise HTTPException(422, f"Invalid device '{device}'. Expected one of: {', '.join(sorted(DEVICES))}.")
+    return mode, device
+
+
+async def _save_upload(upload: UploadFile) -> tuple[Path, str, int]:
+    filename = upload.filename or "upload"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        ext = ".bin"
+    dest = UPLOAD_DIR / f"{uuid4().hex}{ext}"
+    total = 0
+    try:
+        async with aiofiles.open(dest, "wb") as handle:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, f"File exceeds the {MAX_UPLOAD_MB} MB upload limit.")
+                await handle.write(chunk)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    if total == 0:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, "Uploaded file is empty.")
+    fmt = sniff_format(dest)
+    if fmt not in ALLOWED_FORMATS:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            415,
+            f"Unsupported or unrecognized media format ({fmt}). Accepted: MP4, MOV, WebM, MKV, AVI, PNG, JPEG, WebP, GIF.",
+        )
+    return dest, fmt, total
+
+
+async def _run_clean(src: Path, mode: str, device: str) -> dict:
+    async with _semaphore:
+        return await run_in_threadpool(clean_file, src, OUTPUT_DIR, mode, device)
+
+
+def _public_result(result: dict) -> dict:
+    public = dict(result)
+    public.pop("output_path", None)
+    public["output_url"] = f"/outputs/{public.get('output_filename', '')}"
+    return public
+
+
+# ---------------------------------------------------------------------------
+# API
+# ---------------------------------------------------------------------------
 
 @app.get("/api/health")
+async def health():
+    ffmpeg = get_ffmpeg_bin()
+    available = bool(shutil.which(ffmpeg) or os.path.exists(ffmpeg))
+    return {
+        "status": "ok",
+        "engine": "PVRGE",
+        "version": VERSION,
+        "ffmpeg_available": available,
+        "ffmpeg": ffmpeg,
+        "max_upload_mb": MAX_UPLOAD_MB,
+        "max_concurrency": MAX_CONCURRENCY,
+        "max_batch_files": MAX_BATCH_FILES,
+        "max_zip_files": MAX_ZIP_FILES,
+        "modes": ["quick", "deep", "paranoid"],
+        "devices": ["auto", "iphone", "android", "pixel", "neutral"],
+    }
+
+
 @app.get("/api/status")
-async def health_check():
-    return {"status": "ready", "service": "C2PA & SynthID Purger", "engine": "FFmpeg"}
+async def status():
+    return await health()
+
+
+async def _verify_impl(file: UploadFile) -> dict:
+    src, _fmt, _size = await _save_upload(file)
+    try:
+        async with _semaphore:
+            audit = await run_in_threadpool(inspect_file, src)
+        audit["filename"] = file.filename or audit.get("filename")
+        return audit
+    finally:
+        src.unlink(missing_ok=True)
+
+
+@app.post("/api/verify")
+async def verify_media(file: UploadFile = File(...)):
+    return await _verify_impl(file)
+
 
 @app.post("/api/inspect")
 async def inspect_media(file: UploadFile = File(...)):
-    """Upload and inspect a file to detect C2PA, JUMBF, XMP, and AI tags without modifying it."""
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file uploaded.")
+    return await _verify_impl(file)
 
-    temp_path = UPLOADS_DIR / f"inspect_{os.urandom(4).hex()}_{file.filename}"
-    with open(temp_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-
-    try:
-        report = inspect_file(str(temp_path))
-        return JSONResponse(content={"success": True, "report": report})
-    finally:
-        if temp_path.exists():
-            temp_path.unlink()
 
 @app.post("/api/clean")
 async def clean_media(
     file: UploadFile = File(...),
-    mode: str = Form("quick")
+    mode: str = Form("quick"),
+    device: str = Form("auto"),
 ):
-    """
-    Cleans an uploaded video or image file.
-    Modes:
-      - 'quick': Lossless C2PA & container metadata wipe (~0.04s, 0% quality loss).
-      - 'deep': C2PA wipe + SynthID frequency disruptor (~1s, cloud-safe, destroys watermark).
-    """
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Invalid file.")
-
-    ext = Path(file.filename).suffix or ".mp4"
-    safe_input_name = f"in_{os.urandom(4).hex()}_{Path(file.filename).stem[:25]}{ext}"
-    input_path = UPLOADS_DIR / safe_input_name
-
-    with open(input_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-
+    mode, device = _validate_mode_device(mode, device)
+    src, _fmt, _size = await _save_upload(file)
     try:
-        result = clean_file(
-            input_path=str(input_path),
-            output_dir=str(OUTPUTS_DIR),
-            mode=mode
-        )
+        result = await _run_clean(src, mode, device)
+    except CleanerError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    finally:
+        src.unlink(missing_ok=True)
+    result["before_audit"]["filename"] = file.filename or result["before_audit"].get("filename")
+    return _public_result(result)
 
-        if not result.get("success"):
-            raise HTTPException(status_code=500, detail=result.get("error", "Cleaning failed"))
-
-        result["input_url"] = f"/uploads/{safe_input_name}"
-        result["output_url"] = f"/outputs/{result['output_filename']}"
-        return JSONResponse(content=result)
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
 
 @app.post("/api/clean-batch")
 async def clean_batch(
-    files: List[UploadFile] = File(...),
-    mode: str = Form("quick")
+    files: list[UploadFile] = File(...),
+    mode: str = Form("quick"),
+    device: str = Form("auto"),
 ):
-    """Batch clean multiple videos/images in one request with clean VID_xxxx / IMG_xxxx naming."""
+    mode, device = _validate_mode_device(mode, device)
     if not files:
-        raise HTTPException(status_code=400, detail="No files uploaded.")
+        raise HTTPException(422, "No files were provided.")
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(413, f"Batch limit is {MAX_BATCH_FILES} files per request.")
 
-    results = []
-    for f in files:
-        if not f.filename:
+    items: list[dict] = []
+    errors: list[dict] = []
+    for upload in files:
+        try:
+            src, _fmt, _size = await _save_upload(upload)
+        except HTTPException as exc:
+            errors.append({"filename": upload.filename, "detail": exc.detail})
             continue
-        ext = Path(f.filename).suffix or ".mp4"
-        safe_name = f"batch_{os.urandom(4).hex()}_{Path(f.filename).stem[:25]}{ext}"
-        in_path = UPLOADS_DIR / safe_name
+        try:
+            result = await _run_clean(src, mode, device)
+            result["before_audit"]["filename"] = upload.filename or result["before_audit"].get("filename")
+            item = _public_result(result)
+            item["input_filename"] = upload.filename
+            items.append(item)
+        except CleanerError as exc:
+            errors.append({"filename": upload.filename, "detail": str(exc)})
+        finally:
+            src.unlink(missing_ok=True)
 
-        with open(in_path, "wb") as buffer:
-            shutil.copyfileobj(f.file, buffer)
+    return {
+        "success": bool(items),
+        "mode": mode,
+        "device": device,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+    }
 
-        res = clean_file(str(in_path), output_dir=str(OUTPUTS_DIR), mode=mode)
-        if res.get("success"):
-            res["original_name"] = f.filename
-            res["output_url"] = f"/outputs/{res['output_filename']}"
-            results.append(res)
-
-    return JSONResponse(content={"success": True, "count": len(results), "items": results})
 
 @app.post("/api/export-zip")
-async def export_zip(req: ExportZipRequest):
-    """Bundles specified cleaned files into a downloadable ZIP archive."""
-    if not req.filenames:
-        raise HTTPException(status_code=400, detail="No files specified.")
+async def export_zip(payload: ExportZipRequest):
+    if not payload.filenames:
+        raise HTTPException(422, "No filenames were provided.")
+    if len(payload.filenames) > 200:
+        raise HTTPException(413, "Too many filenames in one archive request.")
 
-    zip_filename = f"stealth_media_{os.urandom(4).hex()}.zip"
-    zip_path = OUTPUTS_DIR / zip_filename
+    safe: list[str] = []
+    for name in payload.filenames[:MAX_ZIP_FILES]:
+        base = _safe_basename(name)
+        if base and base not in safe and (OUTPUT_DIR / base).is_file():
+            safe.append(base)
+    if not safe:
+        raise HTTPException(400, "None of the requested output files exist.")
 
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for fname in req.filenames:
-            file_p = OUTPUTS_DIR / Path(fname).name
-            if file_p.exists():
-                zipf.write(file_p, arcname=file_p.name)
+    zip_name = f"stealth_media_{uuid4().hex[:12]}.zip"
+    zip_path = OUTPUT_DIR / zip_name
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for base in safe:
+                archive.write(OUTPUT_DIR / base, arcname=base)
+    except Exception as exc:
+        zip_path.unlink(missing_ok=True)
+        raise HTTPException(500, "Failed to build the ZIP archive.") from exc
 
-    return JSONResponse(content={"success": True, "zip_url": f"/outputs/{zip_filename}"})
+    return {
+        "success": True,
+        "zip_url": f"/outputs/{zip_name}",
+        "zip_filename": zip_name,
+        "count": len(safe),
+    }
+
+
+def _history_sync() -> list[dict]:
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    if META_DIR.exists():
+        meta_files = sorted(META_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for meta_path in meta_files[:90]:
+            try:
+                meta = json.loads(meta_path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            filename = str(meta.get("filename") or meta_path.name[:-5])
+            if filename in seen:
+                continue
+            output_path = OUTPUT_DIR / filename
+            if not output_path.is_file():
+                continue
+            seen.add(filename)
+            items.append({
+                "filename": filename,
+                "url": f"/outputs/{filename}",
+                "size": meta.get("size") or human_size(output_path.stat().st_size),
+                "size_bytes": output_path.stat().st_size,
+                "mode": meta.get("mode"),
+                "device": meta.get("device"),
+                "verified_clean": meta.get("verified_clean"),
+                "risk_level": meta.get("risk_level"),
+                "created_at": meta.get("created_at"),
+            })
+            if len(items) >= 30:
+                break
+
+    if not items and OUTPUT_DIR.exists():
+        candidates = [
+            entry for entry in OUTPUT_DIR.iterdir()
+            if entry.is_file() and entry.suffix.lower() not in (".zip", ".json")
+        ]
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for entry in candidates[:30]:
+            items.append({
+                "filename": entry.name,
+                "url": f"/outputs/{entry.name}",
+                "size": human_size(entry.stat().st_size),
+                "size_bytes": entry.stat().st_size,
+                "mode": None,
+                "device": None,
+                "verified_clean": None,
+                "risk_level": None,
+                "created_at": None,
+            })
+    return items
+
 
 @app.get("/api/history")
-async def get_history():
-    """Lists recent cleaned files."""
-    files = [f for f in OUTPUTS_DIR.glob("*.*") if not f.name.endswith(".zip") and not f.name.startswith(".")]
-    files.sort(key=os.path.getmtime, reverse=True)
-    items = []
-    for f in files[:30]:
-        items.append({
-            "filename": f.name,
-            "url": f"/outputs/{f.name}",
-            "size": f"{f.stat().st_size / (1024 * 1024):.2f} MB",
-            "created_at": f.stat().st_mtime
-        })
-    return {"history": items}
+async def history():
+    items = await run_in_threadpool(_history_sync)
+    return {"count": len(items), "items": items}
 
-def cleanup_old_files(max_age_seconds: int = 3600):
-    """Deletes uploaded and processed files older than max_age_seconds to prevent disk bloat."""
-    import time
-    now = time.time()
-    for folder in [UPLOADS_DIR, OUTPUTS_DIR]:
-        for p in folder.glob("*"):
-            if p.is_file() and (now - p.stat().st_mtime) > max_age_seconds:
-                try:
-                    p.unlink()
-                except Exception:
-                    pass
 
-@app.on_event("startup")
-async def startup_event():
-    cleanup_old_files()
-    async def periodic_cleanup():
-        import asyncio
-        while True:
-            await asyncio.sleep(1800)  # Run every 30 minutes
-            cleanup_old_files()
-    import asyncio
-    asyncio.create_task(periodic_cleanup())
+# ---------------------------------------------------------------------------
+# Static frontend (mounted last so API routes always win)
+# ---------------------------------------------------------------------------
 
-app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
+app.mount("/outputs", StaticFiles(directory=str(OUTPUT_DIR)), name="outputs")
+
+if STATIC_DIR.exists():
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+else:
+    @app.get("/")
+    async def api_root():
+        return JSONResponse({"engine": "PVRGE", "version": VERSION, "docs": "/docs"})
+
 
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    print(f"Starting C2PA & SynthID Purger on port {port} ...")
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
 
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

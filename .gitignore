@@ -2,6 +2,7 @@
 *.py[cod]
 *.class
 venv/
+.venv/
 env/
 .env
 uploads/
